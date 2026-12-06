@@ -1,6 +1,6 @@
 cask "vertex" do
-  version "1.21.0"
-  sha256 "82019480bbc137fc9a9090839911840e0c7f811ba479ef12bdf49d6ee48b7d25"
+  version "1.21.1"
+  sha256 "720c2d9cc0de59435c7e0e4fbed0a37464a50df4e4ad4d5427b769d73a698f8e"
 
   url "https://github.com/cicciocanestro/vertex/releases/download/v#{version}/Vertex-#{version}-macOS15.0-arm64.dmg"
   name "Vertex"
