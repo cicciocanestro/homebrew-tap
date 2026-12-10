@@ -2,8 +2,6 @@ name: Update Vertex cask
 
 on:
   schedule:
-    # Hourly: a new Vertex release is picked up within an hour without any
-    # token stored in the Vertex repository.
     - cron: "17 * * * *"
   workflow_dispatch:
 
@@ -24,24 +22,41 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          latest="$(gh api repos/cicciocanestro/vertex/releases/latest --jq .tag_name)"
+          latest_json="$(gh api repos/cicciocanestro/vertex/releases/latest)"
+          latest="$(printf '%s' "$latest_json" | jq -r .tag_name)"
           version="${latest#v}"
-          sha_asset="$(gh api repos/cicciocanestro/vertex/releases/latest \
-            --jq '.assets[] | select(.name | endswith(".sha256")) | .name' | head -n 1)"
-          if [ -z "${sha_asset}" ]; then
-            echo "::error::No .sha256 asset in ${latest}"
+          published_at="$(printf '%s' "$latest_json" | jq -r .published_at)"
+          published_epoch="$(date -d "$published_at" +%s)"
+          age_seconds=$(( $(date +%s) - published_epoch ))
+          if [ "$age_seconds" -lt 86400 ]; then
+            echo "Release ${latest} is ${age_seconds}s old (< 86400s cooldown); skipping."
+            echo "version=" >> "$GITHUB_OUTPUT"
+            echo "sha=" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sha_asset="$(printf '%s' "$latest_json" | jq -r '.assets[] | select(.name | endswith(".sha256")) | .name' | head -n 1)"
+          dmg_asset="$(printf '%s' "$latest_json" | jq -r '.assets[] | select(.name | endswith(".dmg")) | .name' | head -n 1)"
+          if [ -z "${sha_asset}" ] || [ -z "${dmg_asset}" ]; then
+            echo "::error::Missing .sha256 or .dmg asset in ${latest}"
             exit 1
           fi
           tmp="$(mktemp -d)"
-          gh release download "${latest}" --repo cicciocanestro/vertex \
-            --pattern "${sha_asset}" --dir "${tmp}"
+          gh release download "${latest}" --repo cicciocanestro/vertex --pattern "${sha_asset}" --pattern "${dmg_asset}" --dir "${tmp}"
+          gh attestation verify "${tmp}/${dmg_asset}" --repo cicciocanestro/vertex --signer-workflow cicciocanestro/vertex/.github/workflows/ci.yml --source-ref "refs/tags/${latest}"
           sha="$(awk '{print $1}' "${tmp}/${sha_asset}")"
+          computed="$(sha256sum "${tmp}/${dmg_asset}" | awk '{print $1}')"
+          if [ "$sha" != "$computed" ]; then
+            echo "::error::SHA-256 asset does not match the downloaded DMG"
+            exit 1
+          fi
           if ! printf '%s' "${sha}" | grep -qE '^[0-9a-f]{64}$'; then
             echo "::error::Invalid SHA-256 in ${sha_asset}"
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "tag=${latest}" >> "$GITHUB_OUTPUT"
 
       - name: Update cask if needed
         env:
@@ -49,6 +64,10 @@ jobs:
           SHA: ${{ steps.release.outputs.sha }}
         run: |
           set -euo pipefail
+          if [ -z "${VERSION}" ] || [ -z "${SHA}" ]; then
+            echo "No eligible Vertex release (cooldown); nothing to update."
+            exit 0
+          fi
           current_version="$(sed -n 's/^  version "\(.*\)"$/\1/p' Casks/vertex.rb)"
           current_sha="$(sed -n 's/^  sha256 "\(.*\)"$/\1/p' Casks/vertex.rb)"
           if [ "${VERSION}" = "${current_version}" ] && [ "${SHA}" = "${current_sha}" ]; then
